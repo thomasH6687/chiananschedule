@@ -1,0 +1,697 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>管理設定 - 門市排班系統</title>
+<link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+<nav class="navbar" id="navbar"></nav>
+<div class="container">
+  <div id="pageMsg" class="alert" style="display:none"></div>
+
+  <div class="tabs" id="mainTabs">
+    <button class="tab-btn active" data-tab="tab-period">排班期間設定</button>
+    <button class="tab-btn" data-tab="tab-users">員工管理</button>
+    <button class="tab-btn" data-tab="tab-confirm">班表確認調整</button>
+  </div>
+
+  <!-- ══ 排班期間設定 ══ -->
+  <div class="tab-pane active" id="tab-period">
+    <!-- 建立新期間 -->
+    <div class="card">
+      <div class="card-title">建立新排班期間</div>
+      <div class="form-row">
+        <div class="form-group">
+          <label>排班開始日期</label>
+          <input id="p-start" type="date" class="form-control" style="width:150px">
+        </div>
+        <div class="form-group">
+          <label>排班結束日期</label>
+          <input id="p-end" type="date" class="form-control" style="width:150px">
+        </div>
+        <div class="form-group" style="display:flex; align-items:flex-end; gap:8px">
+          <button class="btn btn-primary" onclick="createPeriod()">建立期間</button>
+          <span id="p-duration" style="font-size:12px; color:#888; align-self:center"></span>
+        </div>
+      </div>
+      <div id="createMsg" class="alert" style="display:none"></div>
+    </div>
+
+    <!-- 期間列表 -->
+    <div class="card">
+      <div class="card-title">排班期間列表</div>
+      <div class="table-wrap">
+        <table class="data-table" id="periodTable">
+          <thead><tr>
+            <th>月份</th><th>排班期間</th><th>天數</th><th>狀態</th><th>建立者</th><th>操作</th>
+          </tr></thead>
+          <tbody id="periodBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- 期間設定詳細 -->
+    <div class="card" id="periodDetailCard" style="display:none">
+      <div class="card-title" id="periodDetailTitle"></div>
+      <div id="periodDetailMsg" class="alert" style="display:none"></div>
+
+      <!-- 國定假日 -->
+      <div style="margin-bottom:18px">
+        <div style="font-weight:600; margin-bottom:8px; color:#333">國定假日（標記後員工可在當天排 G）</div>
+        <div id="holidayCalendar" style="display:flex; flex-wrap:wrap; gap:6px; margin-bottom:10px"></div>
+        <button class="btn btn-primary btn-sm" onclick="saveHolidays()">儲存國定假日</button>
+      </div>
+      <hr style="margin:14px 0; border-color:#eee">
+
+      <!-- 部門設定 -->
+      <div style="font-weight:600; margin-bottom:10px; color:#333">部門排班設定</div>
+      <div id="deptSettings"></div>
+      <button class="btn btn-primary" onclick="saveSettings()" style="margin-top:10px">儲存部門設定</button>
+      <hr style="margin:14px 0; border-color:#eee">
+
+      <!-- 開放/關閉 -->
+      <div style="display:flex; gap:10px; flex-wrap:wrap">
+        <button class="btn btn-success" id="btnOpen"   onclick="setPeriodStatus('open')"   style="display:none">▶ 開放員工排班</button>
+        <button class="btn btn-warn"    id="btnDraft"  onclick="setPeriodStatus('draft')"  style="display:none">⏸ 改回草稿</button>
+        <button class="btn btn-danger"  id="btnClose"  onclick="setPeriodStatus('closed')" style="display:none">✅ 確認完成封存</button>
+        <button class="btn btn-outline" id="btnReopen" onclick="setPeriodStatus('open')"   style="display:none">🔓 重新開放</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ══ 員工管理 ══ -->
+  <div class="tab-pane" id="tab-users">
+    <!-- 部門管理 -->
+    <div class="card">
+      <div class="card-title">部門管理</div>
+      <div id="deptListWrap" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px"></div>
+      <div style="display:flex; gap:8px; align-items:center">
+        <input id="newDeptName" class="form-control" placeholder="新部門名稱" style="width:160px"
+          onkeydown="if(event.key==='Enter') addDept()">
+        <button class="btn btn-primary btn-sm" onclick="addDept()">＋ 新增部門</button>
+      </div>
+      <div id="deptMsg" class="alert" style="display:none; margin-top:8px"></div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">員工列表</div>
+      <button class="btn btn-primary btn-sm" onclick="openAddUser()" style="margin-bottom:12px">＋ 新增員工</button>
+      <div class="table-wrap">
+        <table class="data-table" id="userTable">
+          <thead><tr>
+            <th>員工編號</th><th>姓名</th><th>部門</th><th>部門順序</th><th>角色</th><th>操作</th>
+          </tr></thead>
+          <tbody id="userBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- ══ 班表確認調整 ══ -->
+  <div class="tab-pane" id="tab-confirm">
+    <div class="card">
+      <div class="card-title">選擇排班期間</div>
+      <div style="display:flex; gap:10px; align-items:center">
+        <select id="confirmPeriodSel" class="form-control" style="width:200px" onchange="loadConfirmSchedule()">
+          <option value="">-- 選擇期間 --</option>
+        </select>
+        <button class="btn btn-outline btn-sm" onclick="loadConfirmSchedule()">載入班表</button>
+        <a id="printLink" href="#" target="_blank" class="btn btn-outline btn-sm" style="display:none">🖨️ 列印</a>
+      </div>
+    </div>
+
+    <div id="confirmMsg" class="alert" style="display:none"></div>
+
+    <!-- 提交進度 -->
+    <div class="card" id="submitProgressCard" style="display:none">
+      <div class="card-title">提交進度</div>
+      <div id="submitProgress"></div>
+    </div>
+
+    <!-- 班表調整 -->
+    <div class="card" id="confirmTableCard" style="display:none">
+      <div class="card-title" id="confirmTableTitle"></div>
+      <p style="font-size:12px; color:#888; margin-bottom:8px">點擊班表格子可直接修改（管理員模式）</p>
+      <div class="sched-wrap" id="confirmSchedWrap"></div>
+    </div>
+  </div>
+</div>
+
+<!-- 員工新增/編輯 彈窗 -->
+<div class="modal-overlay" id="userModal">
+  <div class="modal">
+    <div class="modal-header">
+      <h3 id="userModalTitle">新增員工</h3>
+      <button class="modal-close" onclick="closeModal('userModal')">×</button>
+    </div>
+    <div class="modal-body">
+      <div id="userModalMsg" class="alert" style="display:none"></div>
+      <input type="hidden" id="editUserId">
+      <div class="form-row">
+        <div class="form-group">
+          <label>員工編號 *</label>
+          <input id="u-empid" class="form-control" placeholder="例：A001">
+        </div>
+        <div class="form-group">
+          <label>姓名 *</label>
+          <input id="u-name" class="form-control" placeholder="姓名">
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="form-group">
+          <label>部門</label>
+          <select id="u-dept" class="form-control">
+            <option value="">-- 無 --</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>部門順序</label>
+          <input id="u-order" type="number" class="form-control" placeholder="1,2,3..." min="1" max="99">
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="form-group">
+          <label>角色</label>
+          <select id="u-role" class="form-control">
+            <option value="employee">員工</option>
+            <option value="admin">管理員</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>密碼（空白=不修改/預設123456）</label>
+          <input id="u-pw" type="password" class="form-control" placeholder="留空使用預設">
+        </div>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-outline" onclick="closeModal('userModal')">取消</button>
+      <button class="btn btn-primary" onclick="saveUser()">儲存</button>
+    </div>
+  </div>
+</div>
+
+<!-- 選班彈窗（管理員調整用） -->
+<div class="modal-overlay" id="adminShiftModal">
+  <div class="modal">
+    <div class="modal-header">
+      <h3 id="adminShiftTitle">修改班別</h3>
+      <button class="modal-close" onclick="closeModal('adminShiftModal')">×</button>
+    </div>
+    <div class="modal-body">
+      <div id="adminShiftMsg" class="alert" style="display:none"></div>
+      <div class="shift-picker" id="adminShiftPicker"></div>
+    </div>
+  </div>
+</div>
+
+<script src="/js/common.js"></script>
+<script>
+let adminUser = null;
+let departments = [];
+let periods = [];
+let selectedPeriodId = null;
+let selectedPeriod = null;
+let holidayDates = [];
+let confirmData = null;
+let editCell = null; // { periodId, userId, date, deptName }
+
+async function init() {
+  adminUser = await requireAdmin();
+  if (!adminUser) return;
+  renderNavbar(adminUser);
+  initTabs('.tabs');
+
+  departments = await apiGet('/api/departments');
+  periods     = await apiGet('/api/periods');
+
+  // 部門選單
+  const sel = document.getElementById('u-dept');
+  departments.forEach(d => {
+    sel.innerHTML += `<option value="${d.id}">${d.name}</option>`;
+  });
+
+  // 預設日期（下個月 1 日 ~ 月底）
+  const now = new Date();
+  let ny = now.getFullYear(), nm = now.getMonth() + 2;
+  if (nm > 12) { nm = 1; ny++; }
+  const daysInNext = new Date(ny, nm, 0).getDate();
+  document.getElementById('p-start').value = `${ny}-${String(nm).padStart(2,'0')}-01`;
+  document.getElementById('p-end').value   = `${ny}-${String(nm).padStart(2,'0')}-${String(daysInNext).padStart(2,'0')}`;
+  updateDuration();
+  document.getElementById('p-start').addEventListener('change', updateDuration);
+  document.getElementById('p-end').addEventListener('change',   updateDuration);
+
+  renderPeriodTable();
+  renderDeptList();
+  renderUserTable();
+  renderConfirmPeriodSel();
+}
+
+// ── 排班期間 ─────────────────────────────────────────
+function updateDuration() {
+  const s = document.getElementById('p-start').value;
+  const e = document.getElementById('p-end').value;
+  const el = document.getElementById('p-duration');
+  if (!s || !e) { el.textContent = ''; return; }
+  const days = Math.round((new Date(e) - new Date(s)) / 86400000) + 1;
+  if (days <= 0) { el.textContent = '⚠️ 結束日期須晚於開始日期'; return; }
+  const weeks = (days / 7).toFixed(1);
+  el.textContent = `共 ${days} 天（約 ${weeks} 週）`;
+}
+
+function renderPeriodTable() {
+  const tbody = document.getElementById('periodBody');
+  tbody.innerHTML = periods.map(p => {
+    let rangeStr = '-', daysStr = '-';
+    if (p.start_date && p.end_date) {
+      rangeStr = `${p.start_date.slice(5).replace('-','/')} ～ ${p.end_date.slice(5).replace('-','/')}`;
+      const days = Math.round((new Date(p.end_date) - new Date(p.start_date)) / 86400000) + 1;
+      daysStr = `${days} 天`;
+    }
+    return `<tr>
+      <td>${monthName(p.year, p.month)}</td>
+      <td>${rangeStr}</td>
+      <td>${daysStr}</td>
+      <td>${statusBadge(p.status)}</td>
+      <td>${p.created_by_name || '-'}</td>
+      <td><button class="btn btn-outline btn-sm" onclick="selectPeriod(${p.id})">設定</button></td>
+    </tr>`;
+  }).join('') || '<tr><td colspan="6" style="color:#aaa">尚無期間</td></tr>';
+}
+
+async function createPeriod() {
+  const start_date = document.getElementById('p-start').value;
+  const end_date   = document.getElementById('p-end').value;
+  if (!start_date || !end_date) { showMsg('createMsg', '請填寫起始與結束日期'); return; }
+  if (end_date < start_date)    { showMsg('createMsg', '結束日期不能早於開始日期'); return; }
+  try {
+    await apiPost('/api/periods', { start_date, end_date });
+    showMsg('createMsg', '建立成功！', 'success', 2000);
+    periods = await apiGet('/api/periods');
+    renderPeriodTable();
+    renderConfirmPeriodSel();
+  } catch(e) { showMsg('createMsg', e.message); }
+}
+
+async function selectPeriod(id) {
+  selectedPeriodId = id;
+  const data = await apiGet(`/api/periods/${id}`);
+  selectedPeriod = data;
+  holidayDates = [...data.holidays];
+
+  document.getElementById('periodDetailCard').style.display = 'block';
+  document.getElementById('periodDetailTitle').textContent = periodLabel(data) + ' 設定';
+
+  renderHolidayCalendar(data);
+  renderDeptSettings(data);
+  updateStatusBtns(data.status);
+  document.getElementById('periodDetailCard').scrollIntoView({ behavior:'smooth' });
+}
+
+function renderHolidayCalendar(period) {
+  const days = getPeriodDays(period.start_date, period.end_date);
+  const cal  = document.getElementById('holidayCalendar');
+  cal.innerHTML = days.map(({ date, d, dow }) => {
+    const isHol = holidayDates.includes(date);
+    const isSun = dow === 0;
+    return `<button onclick="toggleHoliday('${date}')" id="hol-${date}"
+      class="btn btn-sm ${isHol ? 'btn-danger' : (isSun ? 'btn-outline' : 'btn-outline')}"
+      style="min-width:52px; ${isSun ? 'opacity:.5;cursor:not-allowed' : ''}"
+      ${isSun ? 'disabled' : ''}>
+      ${d}日<br><small>${DAYS_ZH[dow]}</small>
+      ${isHol ? '🔴' : ''}
+    </button>`;
+  }).join('');
+}
+
+function toggleHoliday(date) {
+  const idx = holidayDates.indexOf(date);
+  if (idx >= 0) holidayDates.splice(idx, 1);
+  else holidayDates.push(date);
+  renderHolidayCalendar(selectedPeriod);
+}
+
+async function saveHolidays() {
+  try {
+    await apiPost(`/api/periods/${selectedPeriodId}/holidays`, { dates: holidayDates });
+    showMsg('periodDetailMsg', '國定假日已儲存', 'success', 2000);
+    selectedPeriod.holidays = [...holidayDates];
+  } catch(e) { showMsg('periodDetailMsg', e.message); }
+}
+
+function renderDeptSettings(period) {
+  const container = document.getElementById('deptSettings');
+  // 只顯示門市部和後勤部（設計部自動）
+  const targetDepts = departments.filter(d => d.name !== '設計部');
+  container.innerHTML = targetDepts.map(d => {
+    const s = period.settings.find(x => x.department_id === d.id) || {};
+    return `
+    <div style="background:#f9f9f9; border-radius:6px; padding:14px; margin-bottom:10px; border:1px solid #eee">
+      <div style="font-weight:700; color:var(--primary); margin-bottom:10px">${d.name}</div>
+      <div class="form-row">
+        <div class="form-group">
+          <label>輪班起始順序（循環）</label>
+          <input id="ds-s-${d.id}" type="number" class="form-control" style="width:80px"
+            value="${s.start_order !== undefined ? s.start_order : 1}" min="1" max="99"
+            title="本期從第幾號順序開始排班，之後循環。例如設5，則順序為5→6→7→1→2→…">
+        </div>
+        <div class="form-group">
+          <label>H 休息日上限（天/人）</label>
+          <input id="ds-h-${d.id}" type="number" class="form-control" style="width:80px"
+            value="${s.h_quota !== undefined ? s.h_quota : 8}" min="0" max="31">
+        </div>
+        <div class="form-group">
+          <label>本期國定假日天數（G）</label>
+          <input id="ds-g-${d.id}" type="number" class="form-control" style="width:80px"
+            value="${s.g_quota !== undefined ? s.g_quota : 0}" min="0" max="31"
+            title="本期共有幾天國定假日，員工可在這幾天排 G（實際日期由上方國定假日設定控制）">
+        </div>
+        ${d.name === '門市部' ? `
+        <div class="form-group">
+          <label>每日最多休假人數（H+G+I+S+J）</label>
+          <input id="ds-m-${d.id}" type="number" class="form-control" style="width:80px"
+            value="${s.max_rest_per_day !== undefined && s.max_rest_per_day < 99 ? s.max_rest_per_day : ''}"
+            min="1" max="50" placeholder="不限">
+        </div>` : ''}
+      </div>
+    </div>`;
+  }).join('');
+
+  // 設計部說明
+  container.innerHTML += `
+    <div style="background:#EDE7F6; border-radius:6px; padding:10px 14px; font-size:13px; color:#6A1B9A">
+      <strong>設計部</strong>：週日=L（例假）、週六=H（休息）、國定假日=G（自動），工作日固定排A班，無需手動設定。
+    </div>`;
+}
+
+async function saveSettings() {
+  const targetDepts = departments.filter(d => d.name !== '設計部');
+  const settings = targetDepts.map(d => {
+    const maxEl = document.getElementById(`ds-m-${d.id}`);
+    return {
+      department_id:    d.id,
+      start_order:      +(document.getElementById(`ds-s-${d.id}`).value) || 1,
+      h_quota:          +(document.getElementById(`ds-h-${d.id}`).value) || 99,
+      g_quota:          +(document.getElementById(`ds-g-${d.id}`).value) || 0,
+      max_rest_per_day: maxEl && maxEl.value ? +maxEl.value : 99
+    };
+  });
+  try {
+    await apiPost(`/api/periods/${selectedPeriodId}/settings`, { settings });
+    showMsg('periodDetailMsg', '設定已儲存', 'success', 2000);
+    selectedPeriod = await apiGet(`/api/periods/${selectedPeriodId}`);
+  } catch(e) { showMsg('periodDetailMsg', e.message); }
+}
+
+function updateStatusBtns(status) {
+  document.getElementById('btnOpen').style.display   = status === 'draft'  ? '' : 'none';
+  document.getElementById('btnDraft').style.display  = status === 'open'   ? '' : 'none';
+  document.getElementById('btnClose').style.display  = status === 'open'   ? '' : 'none';
+  document.getElementById('btnReopen').style.display = status === 'closed' ? '' : 'none';
+}
+
+async function setPeriodStatus(status) {
+  const labels = { open:'開放排班', draft:'改為草稿', closed:'確認封存' };
+  if (!confirm(`確定要「${labels[status]}」嗎？`)) return;
+  try {
+    await apiPut(`/api/periods/${selectedPeriodId}`, { status });
+    selectedPeriod.status = status;
+    updateStatusBtns(status);
+    periods = await apiGet('/api/periods');
+    renderPeriodTable();
+    showMsg('periodDetailMsg', '狀態已更新', 'success', 2000);
+  } catch(e) { showMsg('periodDetailMsg', e.message); }
+}
+
+// ── 部門管理 ─────────────────────────────────────────
+function renderDeptList() {
+  const wrap = document.getElementById('deptListWrap');
+  const fixed = ['設計部']; // 不可刪除的部門
+  wrap.innerHTML = departments.map(d => `
+    <div style="display:flex; align-items:center; gap:4px; background:#f0f4ff; border:1px solid #c5cfe8; border-radius:20px; padding:4px 12px; font-size:13px">
+      <span style="font-weight:600">${d.name}</span>
+      ${fixed.includes(d.name) ? '' : `<button onclick="deleteDept(${d.id},'${d.name}')"
+        style="background:none; border:none; color:#c62828; cursor:pointer; font-size:15px; line-height:1; padding:0 0 0 4px" title="刪除">×</button>`}
+    </div>
+  `).join('');
+}
+
+async function addDept() {
+  const name = document.getElementById('newDeptName').value.trim();
+  if (!name) return;
+  try {
+    await apiPost('/api/departments', { name });
+    document.getElementById('newDeptName').value = '';
+    departments = await apiGet('/api/departments');
+    renderDeptList();
+    // 更新員工新增彈窗的部門選單
+    const sel = document.getElementById('u-dept');
+    sel.innerHTML = '<option value="">-- 無 --</option>';
+    departments.forEach(d => { sel.innerHTML += `<option value="${d.id}">${d.name}</option>`; });
+    showMsg('deptMsg', `已新增「${name}」`, 'success', 2000);
+  } catch(e) { showMsg('deptMsg', e.message); }
+}
+
+async function deleteDept(id, name) {
+  if (!confirm(`確定刪除「${name}」部門嗎？`)) return;
+  try {
+    await apiDelete(`/api/departments/${id}`, {});
+    departments = await apiGet('/api/departments');
+    renderDeptList();
+    showMsg('deptMsg', `已刪除「${name}」`, 'warn', 2000);
+  } catch(e) { showMsg('deptMsg', e.message); }
+}
+
+// ── 員工管理 ─────────────────────────────────────────
+async function renderUserTable() {
+  const users = await apiGet('/api/users');
+  const tbody = document.getElementById('userBody');
+  tbody.innerHTML = users.map(u => `
+    <tr>
+      <td>${u.employee_id}</td>
+      <td class="text-left">${u.name}</td>
+      <td>${u.dept_name || '-'}</td>
+      <td>${u.role === 'admin' ? '-' : u.dept_order}</td>
+      <td>${u.role === 'admin' ? '<span class="status-badge status-open">管理員</span>' : '員工'}</td>
+      <td>
+        <button class="btn btn-outline btn-sm" onclick="editUser(${u.id},'${u.employee_id}','${u.name}',${u.department_id||'null'},${u.dept_order},'${u.role}')">編輯</button>
+        ${u.role !== 'admin' ? `<button class="btn btn-danger btn-sm" onclick="deleteUser(${u.id},'${u.name}')">停用</button>` : ''}
+      </td>
+    </tr>
+  `).join('') || '<tr><td colspan="6" style="color:#aaa">尚無員工</td></tr>';
+}
+
+function editUser(id, empid, name, deptId, order, role) {
+  document.getElementById('userModalTitle').textContent = '編輯員工';
+  document.getElementById('editUserId').value = id;
+  document.getElementById('u-empid').value    = empid;
+  document.getElementById('u-name').value     = name;
+  document.getElementById('u-dept').value     = deptId || '';
+  document.getElementById('u-order').value    = order;
+  document.getElementById('u-role').value     = role;
+  document.getElementById('u-pw').value       = '';
+  hideMsg('userModalMsg');
+  openModal('userModal');
+}
+
+function openAddUser() {
+  document.getElementById('userModalTitle').textContent = '新增員工';
+  document.getElementById('editUserId').value = '';
+  ['u-empid','u-name','u-pw'].forEach(id => document.getElementById(id).value = '');
+  document.getElementById('u-dept').value  = '';
+  document.getElementById('u-order').value = '';
+  document.getElementById('u-role').value  = 'employee';
+  hideMsg('userModalMsg');
+  openModal('userModal');
+}
+
+async function saveUser() {
+  const id   = document.getElementById('editUserId').value;
+  const body = {
+    name:          document.getElementById('u-name').value,
+    department_id: document.getElementById('u-dept').value || null,
+    dept_order:    +document.getElementById('u-order').value || 99,
+    role:          document.getElementById('u-role').value,
+    password:      document.getElementById('u-pw').value || undefined,
+    active: 1
+  };
+  try {
+    if (id) {
+      await apiPut(`/api/users/${id}`, body);
+    } else {
+      body.employee_id = document.getElementById('u-empid').value;
+      await apiPost('/api/users', body);
+    }
+    closeModal('userModal');
+    renderUserTable();
+  } catch(e) { showMsg('userModalMsg', e.message); }
+}
+
+async function deleteUser(id, name) {
+  if (!confirm(`確定停用「${name}」嗎？`)) return;
+  await apiDelete(`/api/users/${id}`, {});
+  renderUserTable();
+}
+
+// ── 班表確認調整 ─────────────────────────────────────
+function renderConfirmPeriodSel() {
+  const sel = document.getElementById('confirmPeriodSel');
+  sel.innerHTML = '<option value="">-- 選擇期間 --</option>';
+  periods.forEach(p => {
+    sel.innerHTML += `<option value="${p.id}">${monthName(p.year, p.month)} ${statusBadge(p.status).replace(/<[^>]+>/g,'')}</option>`;
+  });
+}
+
+async function loadConfirmSchedule() {
+  const id = document.getElementById('confirmPeriodSel').value;
+  if (!id) return;
+  confirmData = await apiGet(`/api/schedules/${id}`);
+  document.getElementById('printLink').href = `/print.html?id=${id}`;
+  document.getElementById('printLink').style.display = '';
+  renderSubmitProgress();
+  renderConfirmTable();
+}
+
+function renderSubmitProgress() {
+  const card = document.getElementById('submitProgressCard');
+  card.style.display = 'block';
+  const deptGroups = {};
+  confirmData.users.forEach(u => {
+    if (!deptGroups[u.dept_name]) deptGroups[u.dept_name] = [];
+    deptGroups[u.dept_name].push(u);
+  });
+  let html = '<div style="display:flex; gap:16px; flex-wrap:wrap">';
+  for (const [dept, users] of Object.entries(deptGroups)) {
+    const done = users.filter(u => confirmData.submissions.includes(u.id)).length;
+    html += `<div style="background:#f9f9f9; border-radius:6px; padding:10px 14px; min-width:180px; border:1px solid #eee">
+      <div style="font-weight:700; color:var(--primary); margin-bottom:8px">${dept}</div>`;
+    users.forEach(u => {
+      const isDone = confirmData.submissions.includes(u.id);
+      html += `<div style="display:flex; align-items:center; gap:8px; margin-bottom:4px; font-size:12px">
+        <span style="flex:1">${u.dept_order}. ${u.name}</span>
+        ${isDone
+          ? `<span class="status-badge status-closed">已提交</span>
+             <button class="btn btn-sm btn-outline" onclick="revokeSubmit(${confirmData.period.id},${u.id})" title="撤回提交">↩</button>`
+          : `<span class="status-badge status-draft">未提交</span>`}
+      </div>`;
+    });
+    html += `<div style="margin-top:6px; font-size:11px; color:#888">${done}/${users.length} 已提交</div></div>`;
+  }
+  html += '</div>';
+  document.getElementById('submitProgress').innerHTML = html;
+}
+
+async function revokeSubmit(periodId, userId) {
+  if (!confirm('確定要撤回該員工的提交嗎？')) return;
+  try {
+    await apiDelete(`/api/schedules/${periodId}/submit`, { user_id: userId });
+    await loadConfirmSchedule();
+    showMsg('confirmMsg', '已撤回提交', 'warn', 3000);
+  } catch(e) { showMsg('confirmMsg', e.message); }
+}
+
+function renderConfirmTable() {
+  const card = document.getElementById('confirmTableCard');
+  card.style.display = 'block';
+  const { period, users, schedules, holidays } = confirmData;
+  const days = getPeriodDays(period.start_date, period.end_date);
+
+  document.getElementById('confirmTableTitle').textContent = periodLabel(period) + ' 完整班表';
+
+  const schedMap = {};
+  schedules.forEach(s => { schedMap[`${s.user_id}_${s.date}`] = s.shift_code; });
+
+  const deptGroups = {};
+  users.forEach(u => {
+    if (!deptGroups[u.dept_name]) deptGroups[u.dept_name] = [];
+    deptGroups[u.dept_name].push(u);
+  });
+
+  // 表頭
+  let html = '<table class="sched-table"><thead><tr>';
+  html += `<th class="col-name">姓名</th><th class="col-dept">部門</th>`;
+  days.forEach(({ d, dow, date }) => {
+    const cls = dow===0?'col-sun': dow===6?'col-sat': holidays.includes(date)?'col-hol':'';
+    html += `<th class="cell-day ${cls}">${d}<br>${DAYS_ZH[dow]}</th>`;
+  });
+  html += '</tr></thead><tbody>';
+
+  for (const [dept, dUsers] of Object.entries(deptGroups)) {
+    html += `<tr class="dept-header"><td colspan="${2+days.length}">${dept}</td></tr>`;
+    dUsers.forEach(u => {
+      html += `<tr>`;
+      html += `<td class="col-name">${u.name}</td>`;
+      html += `<td class="col-dept">${u.dept_name}</td>`;
+      days.forEach(({ date, dow }) => {
+        const autoShift = getAutoShift(u.dept_name, dow, date, holidays);
+        const shift = schedMap[`${u.id}_${date}`] || autoShift || '';
+        const isAuto = !!autoShift;
+        html += `<td class="cell-day${isAuto?' auto':''} editable shift-${shift||'empty'}"
+          onclick="openAdminShiftPicker(${u.id},'${date}','${u.dept_name}','${u.name}')"
+          title="${u.name} ${date}">
+          ${shiftBadge(shift)}
+        </td>`;
+      });
+      html += `</tr>`;
+    });
+  }
+  html += '</tbody></table>';
+  document.getElementById('confirmSchedWrap').innerHTML = html;
+}
+
+function openAdminShiftPicker(userId, date, deptName, userName) {
+  editCell = { periodId: confirmData.period.id, userId, date, deptName };
+  document.getElementById('adminShiftTitle').textContent = `修改：${userName} ${date}`;
+  hideMsg('adminShiftMsg');
+
+  const dow  = new Date(date).getDay();
+  const auto = getAutoShift(deptName, dow, date, confirmData.holidays);
+  if (auto) {
+    showMsg('adminShiftMsg', `此日為自動班別（${auto}），管理員可強制覆蓋`, 'warn');
+  }
+
+  const workShifts = deptName==='設計部' ? ['A'] : ['E','C'];
+  const allShifts  = [...workShifts, 'H','L','G','I','S','J'];
+
+  const picker = document.getElementById('adminShiftPicker');
+  picker.innerHTML = allShifts.map(code => {
+    const s = SHIFTS[code];
+    const canG = code==='G' && !confirmData.holidays.includes(date);
+    return `<div class="shift-opt shift-${code} ${canG?'disabled':''}"
+      onclick="${canG?'':''} adminSetShift('${code}')"
+      title="${s.name}${s.time?' '+s.time:''}">
+      ${code}<span>${s.name}</span>
+    </div>`;
+  }).join('');
+  picker.innerHTML += `<div class="shift-opt clear-opt" onclick="adminClearShift()">✕<span>清除</span></div>`;
+  openModal('adminShiftModal');
+}
+
+async function adminSetShift(code) {
+  if (!editCell) return;
+  try {
+    await apiPut(`/api/schedules/${editCell.periodId}/entry`, {
+      user_id: editCell.userId, date: editCell.date, shift_code: code
+    });
+    closeModal('adminShiftModal');
+    await loadConfirmSchedule();
+  } catch(e) { showMsg('adminShiftMsg', e.message); }
+}
+
+async function adminClearShift() {
+  if (!editCell) return;
+  try {
+    await apiDelete(`/api/schedules/${editCell.periodId}/entry`, {
+      user_id: editCell.userId, date: editCell.date
+    });
+    closeModal('adminShiftModal');
+    await loadConfirmSchedule();
+  } catch(e) { showMsg('adminShiftMsg', e.message); }
+}
+
+init();
+</script>
+</body>
+</html>

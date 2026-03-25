@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>列印班表 - 門市排班系統</title>
+<link rel="stylesheet" href="/css/style.css">
+<style>
+  body { background:#fff; }
+  .print-controls { padding:12px 20px; background:#f5f5f5; border-bottom:1px solid #ddd; display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  .legend { display:flex; gap:6px; flex-wrap:wrap; margin:8px 0; font-size:11px; }
+  .legend-item { display:flex; align-items:center; gap:3px; }
+  .legend-dot { width:16px; height:16px; border-radius:3px; display:inline-block; }
+</style>
+</head>
+<body>
+<div class="print-controls no-print">
+  <strong>列印班表</strong>
+  <select id="selPeriod" class="form-control" style="width:160px" onchange="loadPrint()">
+    <option value="">-- 選擇期間 --</option>
+  </select>
+  <label style="font-size:13px; display:flex; align-items:center; gap:4px">
+    <input type="checkbox" id="chkPersonal" onchange="renderPrint()"> 只列印個人班表
+  </label>
+  <select id="selUser" class="form-control" style="width:140px; display:none" onchange="renderPrint()">
+    <option value="">-- 選擇員工 --</option>
+  </select>
+  <button class="btn btn-primary btn-sm" onclick="window.print()">🖨️ 列印 / 另存 PDF</button>
+  <a href="/dashboard.html" class="btn btn-outline btn-sm">← 返回</a>
+</div>
+
+<div id="printArea">
+  <div style="text-align:center; padding:40px; color:#aaa">請選擇排班期間</div>
+</div>
+
+<script src="/js/common.js"></script>
+<script>
+let allPeriods = [];
+let schedData  = null;
+let currentUser= null;
+
+async function init() {
+  currentUser = await requireLogin();
+  if (!currentUser) return;
+
+  allPeriods = await apiGet('/api/periods');
+  const sel  = document.getElementById('selPeriod');
+  allPeriods.forEach(p => {
+    sel.innerHTML += `<option value="${p.id}">${monthName(p.year,p.month)}</option>`;
+  });
+
+  // URL 參數
+  const params = new URLSearchParams(location.search);
+  if (params.get('id')) {
+    sel.value = params.get('id');
+    await loadPrint();
+  }
+}
+
+async function loadPrint() {
+  const id = document.getElementById('selPeriod').value;
+  if (!id) return;
+  schedData = await apiGet(`/api/schedules/${id}`);
+
+  // 員工選單
+  const userSel = document.getElementById('selUser');
+  userSel.innerHTML = '<option value="">-- 全部 --</option>';
+  schedData.users.forEach(u => {
+    userSel.innerHTML += `<option value="${u.id}">${u.dept_name} - ${u.name}</option>`;
+  });
+
+  renderPrint();
+}
+
+function renderPrint() {
+  if (!schedData) return;
+  const isPersonal = document.getElementById('chkPersonal').checked;
+  const selUserId  = +document.getElementById('selUser').value || 0;
+  document.getElementById('selUser').style.display = isPersonal ? '' : 'none';
+
+  const { period, users, schedules, holidays } = schedData;
+  const days = getPeriodDays(period.start_date, period.end_date);
+  const schedMap = {};
+  schedules.forEach(s => { schedMap[`${s.user_id}_${s.date}`] = s.shift_code; });
+
+  const filterUsers = isPersonal && selUserId
+    ? users.filter(u => u.id === selUserId)
+    : users;
+
+  const deptGroups = {};
+  filterUsers.forEach(u => {
+    if (!deptGroups[u.dept_name]) deptGroups[u.dept_name] = [];
+    deptGroups[u.dept_name].push(u);
+  });
+
+  let html = `
+    <div class="print-title">${periodLabel(period)} 排班表</div>
+    <div class="print-sub">列印日期：${new Date().toLocaleDateString('zh-TW')}</div>
+  `;
+
+  // 班別說明（印出用）
+  html += `<div class="legend no-print">`;
+  Object.entries(SHIFTS).forEach(([code, s]) => {
+    html += `<div class="legend-item">
+      <span class="legend-dot shift-${code}">&nbsp;</span>
+      <span>${code}:${s.name}${s.time?' '+s.time:''}</span>
+    </div>`;
+  });
+  html += '</div>';
+
+  // 表格
+  html += '<div class="sched-wrap"><table class="sched-table"><thead><tr>';
+  html += `<th class="col-name">姓名</th><th class="col-dept">部門</th>`;
+  days.forEach(({ d, dow, date }) => {
+    const cls = dow===0?'col-sun': dow===6?'col-sat': holidays.includes(date)?'col-hol':'';
+    html += `<th class="cell-day ${cls}">${d}<br>${DAYS_ZH[dow]}</th>`;
+  });
+  html += '</tr></thead><tbody>';
+
+  for (const [dept, dUsers] of Object.entries(deptGroups)) {
+    html += `<tr class="dept-header"><td colspan="${2+days.length}">${dept}</td></tr>`;
+    dUsers.forEach(u => {
+      html += `<tr><td class="col-name">${u.name}</td><td class="col-dept">${u.dept_name}</td>`;
+      days.forEach(({ date, dow }) => {
+        const autoShift = getAutoShift(u.dept_name, dow, date, holidays);
+        const shift     = schedMap[`${u.id}_${date}`] || autoShift || '';
+        html += `<td class="cell-day shift-${shift||'empty'}">${shiftBadge(shift)}</td>`;
+      });
+      html += '</tr>';
+    });
+  }
+
+  html += '</tbody></table></div>';
+
+  // 班別說明（列印版）
+  html += `<div style="margin-top:8px; font-size:9px; color:#555; display:flex; gap:10px; flex-wrap:wrap">`;
+  Object.entries(SHIFTS).forEach(([code, s]) => {
+    html += `<span><strong>${code}</strong>:${s.name}${s.time?' '+s.time:''}</span>`;
+  });
+  html += '</div>';
+
+  document.getElementById('printArea').innerHTML = html;
+}
+
+init();
+</script>
+</body>
+</html>

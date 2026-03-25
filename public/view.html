@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>班表總覽 - 門市排班系統</title>
+<link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+<nav class="navbar">
+  <span class="navbar-brand">&#128197; 門市排班系統</span>
+  <div class="navbar-nav" id="mainNav"></div>
+  <div class="navbar-user" id="navUser"></div>
+</nav>
+<div class="container">
+  <div class="page-title">班表總覽</div>
+
+  <div class="card" style="margin-bottom:16px;">
+    <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;">
+      <label style="font-size:14px;font-weight:500;">選擇期間：</label>
+      <select id="periodSelect" onchange="loadSchedule()" style="padding:8px 12px;border:1px solid #ddd;border-radius:6px;font-size:14px;min-width:180px;"></select>
+      <a id="printBtn" href="#" target="_blank" class="btn btn-secondary btn-sm">&#128438; 列印班表</a>
+    </div>
+  </div>
+
+  <div id="scheduleWrap">
+    <div class="card"><p style="color:#888;text-align:center;">請選擇排班期間</p></div>
+  </div>
+
+  <!-- 統計 -->
+  <div id="statsWrap" style="display:none" class="card">
+    <div class="card-title">班別統計</div>
+    <div id="statsContent"></div>
+  </div>
+</div>
+
+<script src="/js/common.js"></script>
+<script>
+let viewData = null;
+
+async function init() {
+  await requireLogin();
+  renderNavbar('view');
+  const periods = await api('GET', '/api/periods');
+  const sel = document.getElementById('periodSelect');
+  sel.innerHTML = '<option value="">-- 請選擇 --</option>' + periods.map(p =>
+    `<option value="${p.id}">${p.year}年${p.month}月 ${p.status === 'open' ? '(開放中)' : p.status === 'closed' ? '(已確認)' : '(草稿)'}</option>`
+  ).join('');
+
+  const params = new URLSearchParams(location.search);
+  const pid = params.get('period');
+  if (pid) { sel.value = pid; await loadSchedule(); }
+  else if (periods.length > 0) { sel.value = periods[0].id; await loadSchedule(); }
+}
+
+async function loadSchedule() {
+  const periodId = document.getElementById('periodSelect').value;
+  if (!periodId) { document.getElementById('scheduleWrap').innerHTML = '<div class="card"><p style="color:#888;text-align:center;">請選擇排班期間</p></div>'; return; }
+  document.getElementById('printBtn').href = `/print.html?period=${periodId}`;
+  try {
+    viewData = await api('GET', `/api/schedules/${periodId}`);
+    renderTable();
+    renderStats();
+  } catch (e) { showToast(e.message, 'error'); }
+}
+
+function renderTable() {
+  const { period, users, schedules, holidays, submissions } = viewData;
+  const dates = getMonthDates(period.year, period.month);
+  const holidayMap = {};
+  holidays.forEach(h => holidayMap[h.date] = h.type);
+  const submittedIds = new Set(submissions.map(s => s.user_id));
+
+  const schedMap = {};
+  schedules.forEach(s => {
+    if (!schedMap[s.user_id]) schedMap[s.user_id] = {};
+    schedMap[s.user_id][s.date] = s.shift_code;
+  });
+
+  // 部門分組
+  const deptGroups = {};
+  users.forEach(u => {
+    const d = u.dept_name || '無部門';
+    if (!deptGroups[d]) deptGroups[d] = [];
+    deptGroups[d].push(u);
+  });
+
+  let html = `<div class="schedule-table-wrap"><table class="schedule-table"><thead><tr>
+    <th class="name-col">姓名</th><th class="dept-col">部門</th>`;
+  dates.forEach(({ date, day, weekday }) => {
+    const isSat = weekday === 6, isSun = weekday === 0;
+    html += `<th class="${isSun ? 'day-sun' : isSat ? 'day-sat' : ''}">
+      <div class="day-header">
+        <div class="day-num">${day}</div>
+        <div class="day-name">${['日','一','二','三','四','五','六'][weekday]}</div>
+      </div>
+    </th>`;
+  });
+  html += '</tr></thead><tbody>';
+
+  Object.entries(deptGroups).forEach(([deptName, deptUsers]) => {
+    html += `<tr class="dept-row"><td colspan="${2 + dates.length}">&#9654; ${deptName}</td></tr>`;
+    deptUsers.forEach(user => {
+      const dept = { auto_saturday: user.auto_saturday };
+      const done = submittedIds.has(user.id);
+      html += `<tr>
+        <td class="name-cell">
+          ${user.name}
+          ${done ? '<span style="font-size:10px;color:#2E7D32;margin-left:4px;">&#10003;</span>' : ''}
+        </td>
+        <td class="dept-cell">${user.dept_name||''}</td>`;
+      dates.forEach(({ date, weekday }) => {
+        const auto = getAutoShift(weekday, dept, holidayMap, date);
+        const code = schedMap[user.id]?.[date] || auto || '';
+        html += `<td><div class="shift-cell ${code ? shiftClass(code) : 'shift-empty'}">${code}</div></td>`;
+      });
+      html += '</tr>';
+    });
+  });
+
+  html += '</tbody></table></div>';
+  document.getElementById('scheduleWrap').innerHTML = `<div class="card" style="padding:0;">${html}</div>`;
+}
+
+function renderStats() {
+  const { period, users, schedules, holidays } = viewData;
+  const holidayMap = {};
+  holidays.forEach(h => holidayMap[h.date] = h.type);
+  const dates = getMonthDates(period.year, period.month);
+
+  const schedMap = {};
+  schedules.forEach(s => {
+    if (!schedMap[s.user_id]) schedMap[s.user_id] = {};
+    schedMap[s.user_id][s.date] = s.shift_code;
+  });
+
+  // 計算每人各班別天數
+  let html = `<div style="overflow-x:auto;"><table class="data-table" style="min-width:600px;"><thead><tr>
+    <th>姓名</th><th>部門</th>`;
+  ['A','E','C','H','L','G','I','S','J'].forEach(c => html += `<th>${c}</th>`);
+  html += '</tr></thead><tbody>';
+
+  users.forEach(user => {
+    const dept = { auto_saturday: user.auto_saturday };
+    const counts = {};
+    dates.forEach(({ date, weekday }) => {
+      const auto = getAutoShift(weekday, dept, holidayMap, date);
+      const code = schedMap[user.id]?.[date] || auto || '';
+      if (code) counts[code] = (counts[code] || 0) + 1;
+    });
+    html += `<tr><td>${user.name}</td><td>${user.dept_name||''}</td>`;
+    ['A','E','C','H','L','G','I','S','J'].forEach(c => {
+      const n = counts[c] || 0;
+      html += `<td style="text-align:center;${n ? 'font-weight:bold' : 'color:#ccc'}">${n || '-'}</td>`;
+    });
+    html += '</tr>';
+  });
+  html += '</tbody></table></div>';
+  document.getElementById('statsWrap').style.display = 'block';
+  document.getElementById('statsContent').innerHTML = html;
+}
+
+init();
+</script>
+</body>
+</html>

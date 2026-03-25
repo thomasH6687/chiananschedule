@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>班表 - 門市排班系統</title>
+<link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+<nav class="navbar" id="navbar"></nav>
+
+<div class="container">
+  <div id="pageMsg" class="alert" style="display:none"></div>
+
+  <!-- 狀態列 -->
+  <div class="card" id="statusBar" style="display:none">
+    <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap">
+      <div>
+        <span id="periodLabel" style="font-weight:700; font-size:15px"></span>
+        &nbsp;<span id="periodStatus"></span>
+      </div>
+      <div id="turnBadge"></div>
+      <div class="quota-bar" id="quotaBar"></div>
+      <div style="flex:1"></div>
+      <button id="btnSubmit" class="btn btn-success" onclick="submitSchedule()" style="display:none">✅ 提交班表</button>
+      <a id="btnPrint" href="#" target="_blank" class="btn btn-outline btn-sm">🖨️ 列印</a>
+    </div>
+  </div>
+
+  <!-- 班表大表 -->
+  <div class="card" style="padding:12px">
+    <div style="display:flex; align-items:center; gap:10px; margin-bottom:8px; flex-wrap:wrap">
+      <span style="font-weight:700; color:var(--primary)">月份班表</span>
+      <span style="font-size:12px; color:#888" id="editHint"></span>
+      <label style="font-size:12px; margin-left:auto; display:flex; align-items:center; gap:4px">
+        <input type="checkbox" id="chkMyOnly" onchange="renderTable()"> 只顯示我的班表
+      </label>
+    </div>
+    <div class="sched-wrap no-print" id="schedWrap">
+      <div style="text-align:center; padding:30px; color:#aaa">載入中...</div>
+    </div>
+  </div>
+</div>
+
+<!-- 選班彈窗 -->
+<div class="modal-overlay" id="shiftModal">
+  <div class="modal">
+    <div class="modal-header">
+      <h3 id="shiftModalTitle">選擇班別</h3>
+      <button class="modal-close" onclick="closeModal('shiftModal')">×</button>
+    </div>
+    <div class="modal-body">
+      <div id="shiftModalDate" style="font-size:12px; color:#888; margin-bottom:10px"></div>
+      <div id="shiftModalMsg" class="alert" style="display:none"></div>
+      <div id="restCountInfo" style="font-size:12px; margin-bottom:10px; padding:6px 10px; background:#f9f9f9; border-radius:4px; display:none"></div>
+      <div class="shift-picker" id="shiftPicker"></div>
+    </div>
+  </div>
+</div>
+
+<script src="/js/common.js"></script>
+<script>
+let currentUser = null;
+let schedData   = null;  // { period, users, schedules, holidays, submissions, settings }
+let mySchedule  = {};    // date -> shift_code
+let editingCell = null;  // { date, deptName }
+let canEdit     = false;
+let submitted   = false;
+
+async function init() {
+  currentUser = await requireLogin();
+  if (!currentUser) return;
+  renderNavbar(currentUser, `<a href="/print.html" id="navPrint" style="display:none">列印</a>`);
+
+  const period = await apiGet('/api/periods/current');
+  if (!period) {
+    showMsg('pageMsg', '目前沒有進行中的排班期間', 'info');
+    return;
+  }
+
+  await loadSchedule(period.id);
+}
+
+async function loadSchedule(periodId) {
+  schedData = await apiGet(`/api/schedules/${periodId}`);
+  const { period, submissions, settings } = schedData;
+
+  // 個人班表 map
+  mySchedule = {};
+  schedData.schedules
+    .filter(s => s.user_id === currentUser.id)
+    .forEach(s => { mySchedule[s.date] = s.shift_code; });
+
+  submitted = submissions.includes(currentUser.id);
+
+  // 是否可以編輯
+  canEdit = false;
+  if (currentUser.role === 'admin') {
+    canEdit = period.status === 'open';
+  } else if (period.status === 'open' && !submitted) {
+    // 依循環順序檢查是否輪到自己
+    const deptUsers = schedData.users.filter(u => u.department_id === currentUser.department_id);
+    const mySetting = settings.find(s => s.department_id === currentUser.department_id);
+    const circular = buildCircularSequence(deptUsers, mySetting?.start_order ?? 1);
+    const myPos = circular.findIndex(u => u.id === currentUser.id);
+    canEdit = myPos === 0 || circular.slice(0, myPos).every(u => submissions.includes(u.id));
+  }
+
+  // 狀態列
+  document.getElementById('statusBar').style.display = 'block';
+  document.getElementById('periodLabel').textContent = periodLabel(period);
+  document.getElementById('periodStatus').innerHTML  = statusBadge(period.status);
+  document.getElementById('btnPrint').href = `/print.html?id=${period.id}`;
+
+  // 輪次提示
+  let turnHtml = '';
+  if (currentUser.role !== 'admin') {
+    if (submitted) {
+      turnHtml = '<span class="status-badge status-closed">✅ 您已提交</span>';
+    } else if (canEdit) {
+      turnHtml = '<span class="status-badge status-open">🟢 輪到您排班了！</span>';
+      document.getElementById('btnSubmit').style.display = '';
+    } else if (period.status === 'open') {
+      const deptUsers2 = schedData.users.filter(u => u.department_id === currentUser.department_id);
+      const mySetting2 = settings.find(s => s.department_id === currentUser.department_id);
+      const circular2 = buildCircularSequence(deptUsers2, mySetting2?.start_order ?? 1);
+      const waiting = circular2.find(u => !submissions.includes(u.id));
+      turnHtml = `<span class="status-badge status-draft">⏳ 等待 ${waiting ? waiting.name : '前一位'} 完成</span>`;
+    }
+  } else {
+    turnHtml = '<span class="status-badge status-open">管理員模式</span>';
+    if (period.status === 'open') document.getElementById('btnSubmit').style.display = 'none';
+  }
+  document.getElementById('turnBadge').innerHTML = turnHtml;
+
+  // 配額資訊（員工自己的）
+  if (currentUser.role !== 'admin') {
+    updateQuotaBar(settings);
+  }
+
+  // 編輯提示
+  if (canEdit && !submitted) {
+    document.getElementById('editHint').textContent = '點擊自己的班格可修改';
+  } else if (submitted) {
+    document.getElementById('editHint').textContent = '已提交，如需修改請聯絡管理員';
+  }
+
+  renderTable();
+}
+
+function updateQuotaBar(settings) {
+  const mySetting = settings.find(s => s.department_id === currentUser.department_id);
+  if (!mySetting) return;
+
+  const hCount = Object.values(mySchedule).filter(v => v === 'H').length;
+  const gCount = Object.values(mySchedule).filter(v => v === 'G').length;
+
+  const hClass = hCount >= mySetting.h_quota ? 'quota-full' : hCount >= mySetting.h_quota * .75 ? 'quota-warn' : 'quota-ok';
+  const gClass = gCount >= mySetting.g_quota ? 'quota-full' : 'quota-ok';
+
+  document.getElementById('quotaBar').innerHTML = `
+    <span class="quota-item ${hClass}">H 休息：${hCount}/${mySetting.h_quota}</span>
+    <span class="quota-item ${gClass}">G 國假：${gCount}/${mySetting.g_quota}</span>
+  `;
+}
+
+function renderTable() {
+  const { period, users, schedules, holidays, submissions } = schedData;
+  const days = getPeriodDays(period.start_date, period.end_date);
+  const myOnly = document.getElementById('chkMyOnly').checked;
+
+  const schedMap = {};
+  schedules.forEach(s => { schedMap[`${s.user_id}_${s.date}`] = s.shift_code; });
+
+  const displayUsers = myOnly
+    ? users.filter(u => u.id === currentUser.id)
+    : users;
+
+  const deptGroups = {};
+  displayUsers.forEach(u => {
+    if (!deptGroups[u.dept_name]) deptGroups[u.dept_name] = [];
+    deptGroups[u.dept_name].push(u);
+  });
+
+  let html = '<table class="sched-table"><thead><tr>';
+  html += `<th class="col-name">姓名</th><th class="col-dept">部門</th>`;
+  days.forEach(({ d, dow, date }) => {
+    const cls = dow===0?'col-sun': dow===6?'col-sat': holidays.includes(date)?'col-hol':'';
+    html += `<th class="cell-day ${cls}">${d}<br>${DAYS_ZH[dow]}</th>`;
+  });
+  html += '</tr></thead><tbody>';
+
+  for (const [dept, dUsers] of Object.entries(deptGroups)) {
+    if (!myOnly) {
+      html += `<tr class="dept-header"><td colspan="${2+days.length}">${dept}</td></tr>`;
+    }
+    dUsers.forEach(u => {
+      const isMe = u.id === currentUser.id;
+      const isDone = submissions.includes(u.id);
+      html += `<tr class="${isMe?'my-row':''}">`;
+      html += `<td class="col-name" title="${isDone?'已提交':'排班中'}">${u.name}${isDone?' ✓':''}</td>`;
+      html += `<td class="col-dept">${u.dept_name}</td>`;
+
+      days.forEach(({ date, dow }) => {
+        const autoShift = getAutoShift(u.dept_name, dow, date, holidays);
+        const stored    = schedMap[`${u.id}_${date}`];
+        const shift     = stored || autoShift || '';
+        const isAuto    = !stored && !!autoShift;
+        const editable  = isMe && canEdit && !autoShift && !submitted;
+
+        let cls = `cell-day shift-${shift||'empty'}`;
+        if (isAuto)   cls += ' auto';
+        if (editable) cls += ' editable';
+
+        html += `<td class="${cls}"
+          ${editable ? `onclick="openShiftPicker('${date}','${u.dept_name}')"` : ''}
+          title="${date}">
+          ${shiftBadge(shift)}
+        </td>`;
+      });
+      html += '</tr>';
+    });
+  }
+
+  html += '</tbody></table>';
+  document.getElementById('schedWrap').innerHTML = html;
+}
+
+async function openShiftPicker(date, deptName) {
+  editingCell = { date, deptName };
+  const dow = new Date(date).getDay();
+  document.getElementById('shiftModalTitle').textContent = `選擇班別`;
+  document.getElementById('shiftModalDate').textContent  = `${date}（週${DAYS_ZH[dow]}）`;
+  hideMsg('shiftModalMsg');
+
+  // 查詢當天休假人數
+  const mySetting = schedData.settings.find(s => s.department_id === currentUser.department_id);
+  const restInfo  = document.getElementById('restCountInfo');
+
+  if (deptName === '門市部' && mySetting && mySetting.max_rest_per_day < 99) {
+    const rc = await apiGet(`/api/schedules/${schedData.period.id}/rest-count?date=${date}&dept_id=${currentUser.department_id}`);
+    restInfo.style.display = 'block';
+    const full = rc.count >= rc.max;
+    restInfo.style.background = full ? '#FFEBEE' : '#E8F5E9';
+    restInfo.style.color = full ? '#C62828' : '#1B5E20';
+    restInfo.textContent = `本部門今日休假：${rc.count} / ${rc.max} 人${full ? '（已滿，無法再排休）' : ''}`;
+  } else {
+    restInfo.style.display = 'none';
+  }
+
+  // 決定可用班別
+  const isHoliday = schedData.holidays.includes(date);
+  const workShifts = deptName === '設計部' ? ['A'] : ['E','C'];
+  const showShifts = [...workShifts, 'H', 'I', 'S', 'J'];
+  if (isHoliday) showShifts.push('G');
+
+  // H/G 配額檢查
+  const hCount = Object.values(mySchedule).filter(v => v==='H').length;
+  const gCount = Object.values(mySchedule).filter(v => v==='G').length;
+  const curShift = mySchedule[date] || '';
+
+  const picker = document.getElementById('shiftPicker');
+  picker.innerHTML = showShifts.map(code => {
+    const s = SHIFTS[code];
+    const hFull = code==='H' && mySetting && hCount >= mySetting.h_quota && curShift !== 'H';
+    const gFull = code==='G' && mySetting && gCount >= mySetting.g_quota && curShift !== 'G';
+    const isDisabled = hFull || gFull;
+    const isCurrent  = curShift === code;
+    return `<div class="shift-opt shift-${code} ${isDisabled?'disabled':''}"
+      onclick="setShift('${code}')"
+      style="${isCurrent ? 'border-color:#333; box-shadow:0 0 0 2px #333' : ''}"
+      title="${s.name}${s.time?' '+s.time:''}${isDisabled?' (已達上限)':''}">
+      ${code}<span>${s.name}</span>
+    </div>`;
+  }).join('');
+
+  if (curShift) {
+    picker.innerHTML += `<div class="shift-opt clear-opt" onclick="clearShift()">✕<span>清除</span></div>`;
+  }
+
+  openModal('shiftModal');
+}
+
+async function setShift(code) {
+  if (!editingCell) return;
+  hideMsg('shiftModalMsg');
+  try {
+    await apiPut(`/api/schedules/${schedData.period.id}/entry`, {
+      date: editingCell.date, shift_code: code
+    });
+    mySchedule[editingCell.date] = code;
+    // 更新 schedData
+    const existing = schedData.schedules.find(
+      s => s.user_id === currentUser.id && s.date === editingCell.date);
+    if (existing) existing.shift_code = code;
+    else schedData.schedules.push({ user_id: currentUser.id, date: editingCell.date, shift_code: code });
+
+    closeModal('shiftModal');
+    updateQuotaBar(schedData.settings);
+    renderTable();
+  } catch(e) {
+    showMsg('shiftModalMsg', e.message);
+  }
+}
+
+async function clearShift() {
+  if (!editingCell) return;
+  try {
+    await apiDelete(`/api/schedules/${schedData.period.id}/entry`, { date: editingCell.date });
+    delete mySchedule[editingCell.date];
+    schedData.schedules = schedData.schedules.filter(
+      s => !(s.user_id === currentUser.id && s.date === editingCell.date));
+    closeModal('shiftModal');
+    updateQuotaBar(schedData.settings);
+    renderTable();
+  } catch(e) { showMsg('shiftModalMsg', e.message); }
+}
+
+async function submitSchedule() {
+  // 檢查是否有未填日期（非自動日）
+  const { period, holidays } = schedData;
+  const days = getPeriodDays(period.start_date, period.end_date);
+  const missing = [];
+  days.forEach(({ date, dow }) => {
+    const auto = getAutoShift(currentUser.dept_name, dow, date, holidays);
+    if (!auto && !mySchedule[date]) missing.push(date);
+  });
+
+  if (missing.length > 0) {
+    if (!confirm(`尚有 ${missing.length} 天未填寫班別，確定要提交嗎？`)) return;
+  }
+
+  if (!confirm('確定提交班表？提交後如需修改須聯絡管理員。')) return;
+
+  try {
+    await apiPost(`/api/schedules/${schedData.period.id}/submit`, {});
+    submitted = true;
+    canEdit   = false;
+    document.getElementById('btnSubmit').style.display = 'none';
+    document.getElementById('turnBadge').innerHTML = '<span class="status-badge status-closed">✅ 已提交</span>';
+    document.getElementById('editHint').textContent = '已提交，如需修改請聯絡管理員';
+    schedData.submissions.push(currentUser.id);
+    renderTable();
+    showMsg('pageMsg', '班表已成功提交！', 'success', 4000);
+  } catch(e) { showMsg('pageMsg', e.message); }
+}
+
+init();
+</script>
+</body>
+</html>

@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>主控台 - 門市排班系統</title>
+<link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+<nav class="navbar" id="navbar"></nav>
+
+<div class="container">
+  <div id="pageMsg" class="alert" style="display:none"></div>
+
+  <!-- 目前期間資訊 -->
+  <div class="card" id="periodCard" style="display:none">
+    <div class="card-title" id="periodTitle"></div>
+    <div class="info-grid" id="infoGrid"></div>
+    <div style="margin-top:14px; display:flex; gap:8px; flex-wrap:wrap" id="actionBtns"></div>
+  </div>
+
+  <div class="card" id="noPeriodCard" style="display:none">
+    <div class="alert alert-info">目前沒有進行中的排班期間。
+      <span id="adminHint"></span>
+    </div>
+  </div>
+
+  <!-- 排班輪次資訊（員工） -->
+  <div class="card" id="turnCard" style="display:none">
+    <div class="card-title">本部門排班進度</div>
+    <div id="turnInfo"></div>
+  </div>
+
+  <!-- 班別說明 -->
+  <div class="card">
+    <div class="card-title">班別時間說明</div>
+    <div style="display:flex; gap:10px; flex-wrap:wrap">
+      <div class="alert alert-info" style="margin:0; padding:8px 14px">
+        <strong>A 早班</strong>　09:20 – 18:00
+      </div>
+      <div class="alert alert-warn" style="margin:0; padding:8px 14px">
+        <strong>E 全班</strong>　09:20 – 19:00（午餐：11:50-12:30 或 12:30-13:10）
+      </div>
+      <div class="alert alert-info" style="margin:0; padding:8px 14px; background:#F3E5F5; color:#6A1B9A; border-left-color:#9C27B0">
+        <strong>C 晚班</strong>　10:20 – 19:00
+      </div>
+    </div>
+    <div style="margin-top:10px; display:flex; gap:8px; flex-wrap:wrap; font-size:12px">
+      <span class="badge-shift shift-H" style="width:auto; padding:2px 10px">H 休息日</span>
+      <span class="badge-shift shift-L" style="width:auto; padding:2px 10px">L 例假日</span>
+      <span class="badge-shift shift-G" style="width:auto; padding:2px 10px">G 國定假日</span>
+      <span class="badge-shift shift-I" style="width:auto; padding:2px 10px">I 請假</span>
+      <span class="badge-shift shift-S" style="width:auto; padding:2px 10px">S 特休</span>
+      <span class="badge-shift shift-J" style="width:auto; padding:2px 10px">J 病假</span>
+    </div>
+  </div>
+</div>
+
+<script src="/js/common.js"></script>
+<script>
+let currentUser = null;
+let period = null;
+
+async function init() {
+  currentUser = await requireLogin();
+  if (!currentUser) return;
+  renderNavbar(currentUser);
+
+  period = await apiGet('/api/periods/current');
+
+  if (!period) {
+    document.getElementById('noPeriodCard').style.display = 'block';
+    if (currentUser.role === 'admin') {
+      document.getElementById('adminHint').innerHTML =
+        '&nbsp;<a href="/admin.html">前往管理設定建立排班期間</a>';
+    }
+    return;
+  }
+
+  showPeriod();
+  if (currentUser.role === 'employee') showTurn();
+}
+
+async function showPeriod() {
+  const pc = document.getElementById('periodCard');
+  pc.style.display = 'block';
+
+  document.getElementById('periodTitle').innerHTML =
+    `${periodLabel(period)} 班表　${statusBadge(period.status)}`;
+
+  const data = await apiGet(`/api/schedules/${period.id}`);
+  const total = data.users.length;
+  const submitted = data.submissions.length;
+
+  const mySubmit = currentUser.role === 'employee'
+    ? data.submissions.includes(currentUser.id) : null;
+
+  // 我的部門設定
+  const mySetting = data.settings.find(s => s.department_id === currentUser.department_id);
+  const myUserCount = data.users.filter(u => u.department_id === currentUser.department_id).length;
+  const mySubmitCount = data.users
+    .filter(u => u.department_id === currentUser.department_id && data.submissions.includes(u.id)).length;
+
+  document.getElementById('infoGrid').innerHTML = `
+    <div class="info-box">
+      <div class="label">排班月份</div>
+      <div class="value" style="font-size:16px">${period.year} 年 ${period.month} 月</div>
+    </div>
+    <div class="info-box">
+      <div class="label">排班期間</div>
+      <div class="value" style="font-size:13px">${period.start_date ? period.start_date.slice(5).replace('-','/') + ' ～ ' + period.end_date.slice(5).replace('-','/') : '-'}</div>
+    </div>
+    <div class="info-box accent">
+      <div class="label">全員提交進度</div>
+      <div class="value">${submitted} / ${total}</div>
+    </div>
+    ${currentUser.role === 'employee' ? `
+    <div class="info-box ${mySubmit ? 'success' : 'accent'}">
+      <div class="label">我的狀態</div>
+      <div class="value" style="font-size:15px">${mySubmit ? '✅ 已提交' : '⏳ 未提交'}</div>
+    </div>` : `
+    <div class="info-box success">
+      <div class="label">管理員</div>
+      <div class="value" style="font-size:15px">管理模式</div>
+    </div>`}
+  `;
+
+  const btns = document.getElementById('actionBtns');
+  if (period.status === 'open' && currentUser.role === 'employee' && !mySubmit) {
+    btns.innerHTML += `<a href="/schedule.html" class="btn btn-primary">✏️ 前往排班</a>`;
+  }
+  btns.innerHTML += `<a href="/schedule.html" class="btn btn-outline">📊 查看班表</a>`;
+  btns.innerHTML += `<a href="/print.html?id=${period.id}" class="btn btn-outline" target="_blank">🖨️ 列印班表</a>`;
+  if (currentUser.role === 'admin') {
+    btns.innerHTML += `<a href="/admin.html" class="btn btn-warn">⚙️ 管理設定</a>`;
+  }
+}
+
+async function showTurn() {
+  if (!period || period.status !== 'open') return;
+  const tc = document.getElementById('turnCard');
+  tc.style.display = 'block';
+
+  const data = await apiGet(`/api/schedules/${period.id}`);
+  const rawDeptUsers = data.users.filter(u => u.department_id === currentUser.department_id);
+  const mySetting = data.settings?.find(s => s.department_id === currentUser.department_id);
+  const deptUsers = buildCircularSequence(rawDeptUsers, mySetting?.start_order ?? 1);
+
+  let html = '<div style="display:flex; flex-direction:column; gap:6px">';
+  for (const u of deptUsers) {
+    const done = data.submissions.includes(u.id);
+    const isMe = u.id === currentUser.id;
+    const myPosInSeq = deptUsers.findIndex(u2 => u2.id === u.id);
+    const isCurrent = !done && deptUsers.slice(0, myPosInSeq).every(pu => data.submissions.includes(pu.id));
+
+    let badge = '';
+    if (done) badge = '<span class="status-badge status-closed">已提交</span>';
+    else if (isCurrent) badge = '<span class="status-badge status-open">排班中</span>';
+    else badge = '<span class="status-badge status-draft">等待中</span>';
+
+    html += `<div style="display:flex; align-items:center; gap:10px; padding:6px 10px; background:${isMe?'#FFF8E1':'#f9f9f9'}; border-radius:6px; border:1px solid #eee">
+      <span style="font-weight:${isMe?700:400}; min-width:80px">${isMe?'👤 ':''}${u.name}</span>
+      <span style="color:#888; font-size:12px">順序 ${u.dept_order}</span>
+      ${badge}
+      ${isCurrent && isMe ? '<a href="/schedule.html" class="btn btn-primary btn-sm">▶ 開始排班</a>' : ''}
+    </div>`;
+  }
+  html += '</div>';
+  document.getElementById('turnInfo').innerHTML = html;
+}
+
+init();
+</script>
+</body>
+</html>

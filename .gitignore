@@ -1,4 +1,7 @@
 node_modules/
 schedule.db
+schedule.db-shm
+schedule.db-wal
 *.log
 .env
+.claude/

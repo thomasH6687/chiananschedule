@@ -10,7 +10,8 @@ const PORT = process.env.PORT || 3000;
 // ============================================================
 // 資料庫初始化（使用 Node.js 內建 node:sqlite，不需額外安裝）
 // ============================================================
-const db = new DatabaseSync(path.join(__dirname, 'schedule.db'));
+const DB_PATH = process.env.DB_PATH || path.join(__dirname, 'schedule.db');
+const db = new DatabaseSync(DB_PATH);
 db.exec('PRAGMA journal_mode = WAL');
 
 db.exec(`
@@ -116,8 +117,9 @@ if (db.prepare("SELECT COUNT(*) as c FROM users WHERE role='admin'").get().c ===
 // ============================================================
 app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
+app.get('/', (req, res) => res.redirect('/login.html'));
 app.use(session({
-  secret: 'chianan-schedule-2024-secret',
+  secret: process.env.SESSION_SECRET || 'chianan-schedule-2024-secret',
   resave: false,
   saveUninitialized: false,
   cookie: { maxAge: 8 * 60 * 60 * 1000 }
@@ -162,7 +164,7 @@ function withTx(fn) {
 // ============================================================
 // 排班驗證
 // ============================================================
-function validateShift(periodId, userId, date, shiftCode) {
+function validateShift(periodId, userId, date, shiftCode, byAdmin = false) {
   const user = db.prepare(
     'SELECT u.*, d.name as dept_name FROM users u LEFT JOIN departments d ON u.department_id=d.id WHERE u.id=?'
   ).get(userId);
@@ -200,8 +202,8 @@ function validateShift(periodId, userId, date, shiftCode) {
       return `休息日(H) 已達本期上限（${settings.h_quota} 天）`;
   }
 
-  // G 只能在管理員標記的國定假日日期排
-  if (shiftCode === 'G' && !holidays.includes(date)) {
+  // G 只能在管理員標記的國定假日日期排（管理員總體修改可跳過此限制）
+  if (shiftCode === 'G' && !byAdmin && !holidays.includes(date)) {
     return '該日不是國定假日，無法排 G';
   }
   return null;
@@ -224,6 +226,26 @@ app.post('/api/auth/login', (req, res) => {
 });
 
 app.post('/api/auth/logout', (req, res) => { req.session.destroy(); res.json({ ok:true }); });
+
+// 員工修改自己的密碼
+app.put('/api/auth/password', requireAuth, (req, res) => {
+  const { current_password, new_password } = req.body;
+  if (!current_password || !new_password) return res.status(400).json({ error: '請填寫目前密碼與新密碼' });
+  if (new_password.length < 4) return res.status(400).json({ error: '新密碼至少需要 4 個字元' });
+  const user = db.prepare('SELECT * FROM users WHERE id=?').get(req.session.userId);
+  if (!bcrypt.compareSync(current_password, user.password))
+    return res.status(400).json({ error: '目前密碼不正確' });
+  db.prepare('UPDATE users SET password=? WHERE id=?').run(bcrypt.hashSync(new_password, 10), req.session.userId);
+  res.json({ ok: true });
+});
+
+// 管理員直接重設任何人的密碼
+app.put('/api/users/:id/password', requireAdmin, (req, res) => {
+  const { new_password } = req.body;
+  if (!new_password || new_password.length < 4) return res.status(400).json({ error: '密碼至少需要 4 個字元' });
+  db.prepare('UPDATE users SET password=? WHERE id=?').run(bcrypt.hashSync(new_password, 10), req.params.id);
+  res.json({ ok: true });
+});
 
 app.get('/api/auth/me', requireAuth, (req, res) => {
   const user = db.prepare(
@@ -261,7 +283,7 @@ app.get('/api/users', requireAuth, (_req, res) => {
   res.json(db.prepare(`
     SELECT u.id, u.employee_id, u.name, u.role, u.dept_order, u.active, u.department_id, d.name as dept_name
     FROM users u LEFT JOIN departments d ON u.department_id=d.id
-    ORDER BY d.id, u.dept_order, u.id
+    ORDER BY CASE d.name WHEN '門市部' THEN 1 WHEN '後勤部' THEN 2 WHEN '櫃檯部' THEN 3 WHEN '設計部' THEN 4 ELSE 5 END, u.dept_order, u.id
   `).all());
 });
 
@@ -337,15 +359,26 @@ app.put('/api/periods/:id', requireAdmin, (req, res) => {
         const users = db.prepare(
           "SELECT u.*, d.name as dept_name FROM users u LEFT JOIN departments d ON u.department_id=d.id WHERE u.active=1 AND u.role='employee'"
         ).all();
-        const days = getPeriodDays(period.start_date, period.end_date);
-        const ins  = db.prepare('INSERT OR IGNORE INTO schedules (period_id,user_id,date,shift_code) VALUES (?,?,?,?)');
+        const days     = getPeriodDays(period.start_date, period.end_date);
+        const holidays = new Set(
+          db.prepare('SELECT date FROM period_holidays WHERE period_id=?').all(req.params.id).map(h => h.date)
+        );
+        const ins = db.prepare('INSERT OR IGNORE INTO schedules (period_id,user_id,date,shift_code) VALUES (?,?,?,?)');
         withTx(() => {
           for (const user of users) {
-            if (user.dept_name === '設計部') continue; // 設計部全自動，不需預填
-            const defaultShift = (user.dept_name === '門市部' || user.dept_name === '櫃檯部') ? 'C' : 'A';
             for (const { date, dow } of days) {
               if (dow === 0) continue; // 週日固定 L，跳過
-              ins.run(req.params.id, user.id, date, defaultShift);
+              let shift;
+              if (user.dept_name === '設計部') {
+                if (holidays.has(date)) shift = 'G';
+                else if (dow === 6)     shift = 'H';
+                else                   shift = 'A';
+              } else if (user.dept_name === '門市部' || user.dept_name === '櫃檯部') {
+                shift = 'C';
+              } else {
+                shift = 'A'; // 後勤部
+              }
+              ins.run(req.params.id, user.id, date, shift);
             }
           }
         });
@@ -353,6 +386,20 @@ app.put('/api/periods/:id', requireAdmin, (req, res) => {
     }
   }
   res.json({ ok:true });
+});
+
+app.delete('/api/periods/:id', requireAdmin, (req, res) => {
+  const period = db.prepare('SELECT status FROM schedule_periods WHERE id=?').get(req.params.id);
+  if (!period) return res.status(404).json({ error: '找不到此排班期間' });
+  if (period.status === 'confirmed') return res.status(400).json({ error: '班表已確認發布，無法刪除' });
+  withTx(() => {
+    db.prepare('DELETE FROM schedules             WHERE period_id=?').run(req.params.id);
+    db.prepare('DELETE FROM schedule_submissions  WHERE period_id=?').run(req.params.id);
+    db.prepare('DELETE FROM period_holidays       WHERE period_id=?').run(req.params.id);
+    db.prepare('DELETE FROM period_dept_settings  WHERE period_id=?').run(req.params.id);
+    db.prepare('DELETE FROM schedule_periods      WHERE id=?').run(req.params.id);
+  });
+  res.json({ ok: true });
 });
 
 app.post('/api/periods/:id/settings', requireAdmin, (req, res) => {
@@ -379,7 +426,7 @@ app.post('/api/periods/:id/holidays', requireAdmin, (req, res) => {
 app.get('/api/schedules/:periodId', requireAuth, (req, res) => {
   const period = db.prepare('SELECT * FROM schedule_periods WHERE id=?').get(req.params.periodId);
   if (!period) return res.status(404).json({ error: '找不到排班期間' });
-  const users       = db.prepare("SELECT u.id, u.name, u.employee_id, u.dept_order, u.department_id, d.name as dept_name FROM users u LEFT JOIN departments d ON u.department_id=d.id WHERE u.active=1 AND u.role='employee' ORDER BY d.id, u.dept_order, u.id").all();
+  const users       = db.prepare(`SELECT u.id, u.name, u.employee_id, u.dept_order, u.department_id, d.name as dept_name FROM users u LEFT JOIN departments d ON u.department_id=d.id WHERE u.active=1 AND u.role='employee' ORDER BY CASE d.name WHEN '門市部' THEN 1 WHEN '後勤部' THEN 2 WHEN '櫃檯部' THEN 3 WHEN '設計部' THEN 4 ELSE 5 END, u.dept_order, u.id`).all();
   const schedules   = db.prepare('SELECT * FROM schedules WHERE period_id=?').all(req.params.periodId);
   const holidays    = db.prepare('SELECT date FROM period_holidays WHERE period_id=?').all(req.params.periodId).map(h => h.date);
   const submissions = db.prepare('SELECT user_id FROM schedule_submissions WHERE period_id=?').all(req.params.periodId).map(s => s.user_id);
@@ -389,7 +436,10 @@ app.get('/api/schedules/:periodId', requireAuth, (req, res) => {
 
 app.put('/api/schedules/:periodId/entry', requireAuth, (req, res) => {
   const { date, shift_code, user_id } = req.body;
-  const period = db.prepare("SELECT * FROM schedule_periods WHERE id=? AND status='open'").get(req.params.periodId);
+  const isAdmin = req.session.role === 'admin';
+  const period  = isAdmin
+    ? db.prepare('SELECT * FROM schedule_periods WHERE id=?').get(req.params.periodId)
+    : db.prepare("SELECT * FROM schedule_periods WHERE id=? AND status='open'").get(req.params.periodId);
   if (!period) return res.status(400).json({ error: '排班期間未開放或已關閉' });
 
   const targetId = (req.session.role === 'admin' && user_id) ? Number(user_id) : req.session.userId;
@@ -410,7 +460,8 @@ app.put('/api/schedules/:periodId/entry', requireAuth, (req, res) => {
       return res.status(400).json({ error: '還未輪到您，請等待前一位同部門員工完成排班' });
   }
 
-  const err = validateShift(req.params.periodId, targetId, date, shift_code);
+  // 管理員跳過 G 班假日限制，其餘驗證仍執行
+  const err = validateShift(req.params.periodId, targetId, date, shift_code, isAdmin);
   if (err) return res.status(400).json({ error: err });
 
   db.prepare('INSERT OR REPLACE INTO schedules (period_id,user_id,date,shift_code) VALUES (?,?,?,?)').run(req.params.periodId, targetId, date, shift_code);
@@ -419,8 +470,9 @@ app.put('/api/schedules/:periodId/entry', requireAuth, (req, res) => {
 
 app.delete('/api/schedules/:periodId/entry', requireAuth, (req, res) => {
   const { date, user_id } = req.body;
-  const targetId = (req.session.role === 'admin' && user_id) ? Number(user_id) : req.session.userId;
-  if (req.session.role !== 'admin' && targetId !== req.session.userId)
+  const isAdmin  = req.session.role === 'admin';
+  const targetId = (isAdmin && user_id) ? Number(user_id) : req.session.userId;
+  if (!isAdmin && targetId !== req.session.userId)
     return res.status(403).json({ error: '無法修改他人班表' });
   db.prepare('DELETE FROM schedules WHERE period_id=? AND user_id=? AND date=?').run(req.params.periodId, targetId, date);
   res.json({ ok:true });

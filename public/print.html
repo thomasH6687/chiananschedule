@@ -11,6 +11,21 @@
   .legend { display:flex; gap:6px; flex-wrap:wrap; margin:8px 0; font-size:11px; }
   .legend-item { display:flex; align-items:center; gap:3px; }
   .legend-dot { width:16px; height:16px; border-radius:3px; display:inline-block; }
+  /* 列印時移除 sticky 定位，避免日期欄被遮住 */
+  @media print {
+    table.sched-table .col-empid,
+    table.sched-table .col-name,
+    table.sched-table .col-dept,
+    table.sched-table thead .col-empid,
+    table.sched-table thead .col-name,
+    table.sched-table thead .col-dept { position:static !important; }
+    table.sched-table { font-size:8px; }
+    table.sched-table .col-empid { min-width:36px; max-width:36px; }
+    table.sched-table .col-name  { min-width:52px; max-width:52px; }
+    table.sched-table .col-dept  { min-width:36px; max-width:36px; }
+    table.sched-table .cell-day  { min-width:22px; max-width:22px; padding:2px 0; }
+    .sched-wrap { overflow:visible !important; }
+  }
 </style>
 </head>
 <body>
@@ -110,7 +125,7 @@ function renderPrint() {
 
   // 表格
   html += '<div class="sched-wrap"><table class="sched-table"><thead><tr>';
-  html += `<th class="col-name">姓名</th><th class="col-dept">部門</th>`;
+  html += `<th class="col-empid">代號</th><th class="col-name">姓名</th><th class="col-dept">部門</th>`;
   days.forEach(({ d, dow, date }) => {
     const cls = dow===0?'col-sun': dow===6?'col-sat': holidays.includes(date)?'col-hol':'';
     html += `<th class="cell-day ${cls}">${d}<br>${DAYS_ZH[dow]}</th>`;
@@ -118,9 +133,9 @@ function renderPrint() {
   html += '</tr></thead><tbody>';
 
   for (const [dept, dUsers] of Object.entries(deptGroups)) {
-    html += `<tr class="dept-header"><td colspan="${2+days.length}">${dept}</td></tr>`;
+    html += `<tr class="dept-header"><td colspan="${3+days.length}">${dept}</td></tr>`;
     dUsers.forEach(u => {
-      html += `<tr><td class="col-name">${u.name}</td><td class="col-dept">${u.dept_name}</td>`;
+      html += `<tr><td class="col-empid">${u.employee_id}</td><td class="col-name">${u.name}</td><td class="col-dept">${u.dept_name}</td>`;
       days.forEach(({ date, dow }) => {
         const autoShift = getAutoShift(u.dept_name, dow, date, holidays);
         const shift     = schedMap[`${u.id}_${date}`] || autoShift || '';
@@ -128,6 +143,31 @@ function renderPrint() {
       });
       html += '</tr>';
     });
+
+    // 門市部統計行
+    if (dept === '門市部' && !isPersonal) {
+      const REST = ['H','G','I','S','J'];
+      // E班人數
+      html += `<tr class="stat-row"><td class="col-empid"></td><td class="col-name stat-label">E班人數</td><td class="col-dept"></td>`;
+      days.forEach(({ date, dow }) => {
+        const count = dUsers.filter(u => {
+          const s = schedMap[`${u.id}_${date}`] || getAutoShift(u.dept_name, dow, date, holidays) || '';
+          return s === 'E';
+        }).length;
+        html += `<td class="cell-day stat-cell stat-e">${count > 0 ? count : ''}</td>`;
+      });
+      html += '</tr>';
+      // 休假人數
+      html += `<tr class="stat-row"><td class="col-empid"></td><td class="col-name stat-label">休假人數</td><td class="col-dept"></td>`;
+      days.forEach(({ date, dow }) => {
+        const count = dUsers.filter(u => {
+          const s = schedMap[`${u.id}_${date}`] || getAutoShift(u.dept_name, dow, date, holidays) || '';
+          return REST.includes(s);
+        }).length;
+        html += `<td class="cell-day stat-cell stat-rest">${count > 0 ? count : ''}</td>`;
+      });
+      html += '</tr>';
+    }
   }
 
   html += '</tbody></table></div>';

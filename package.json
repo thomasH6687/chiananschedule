@@ -3,6 +3,9 @@
   "version": "1.0.0",
   "description": "門市排班系統",
   "main": "server.js",
+  "engines": {
+    "node": ">=22.6.0"
+  },
   "scripts": {
     "start": "node server.js",
     "dev": "nodemon server.js"

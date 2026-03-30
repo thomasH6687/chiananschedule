@@ -276,9 +276,29 @@ function renderPeriodTable() {
       <td>${daysStr}</td>
       <td>${statusBadge(p.status)}</td>
       <td>${p.created_by_name || '-'}</td>
-      <td><button class="btn btn-outline btn-sm" onclick="selectPeriod(${p.id})">設定</button></td>
+      <td style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+        <button class="btn btn-outline btn-sm" onclick="selectPeriod(${p.id})">設定</button>
+        ${p.start_date ? `<a class="btn btn-sm" style="background:#1565C0;color:#fff;text-decoration:none" href="/schedule.html?period=${p.id}&admin_edit=1" target="_blank">班表總體修改</a>` : ''}
+        ${p.status !== 'confirmed' ? `<button class="btn btn-sm" style="background:#c62828;color:#fff" onclick="deletePeriod(${p.id})">刪除</button>` : ''}
+      </td>
     </tr>`;
   }).join('') || '<tr><td colspan="6" style="color:#aaa">尚無期間</td></tr>';
+}
+
+async function deletePeriod(id) {
+  const p = periods.find(x => x.id === id);
+  const label = p ? periodLabel(p) : id;
+  if (!confirm(`確定刪除「${label}」排班期間？\n所有相關班表資料都會一併刪除，此動作無法復原。`)) return;
+  try {
+    await apiDelete(`/api/periods/${id}`);
+    periods = await apiGet('/api/periods');
+    renderPeriodTable();
+    renderConfirmPeriodSel();
+    if (selectedPeriodId === id) {
+      selectedPeriodId = null;
+      document.getElementById('periodDetailCard').style.display = 'none';
+    }
+  } catch(e) { alert(e.message); }
 }
 
 async function createPeriod() {
@@ -358,7 +378,7 @@ function renderDeptSettings(period) {
             title="本期從第幾號順序開始排班，之後循環。例如設5，則順序為5→6→7→1→2→…">
         </div>
         <div class="form-group">
-          <label>H 休息日上限（天/人）</label>
+          <label>H 休息日可排天數（天/人）</label>
           <input id="ds-h-${d.id}" type="number" class="form-control" style="width:80px"
             value="${s.h_quota !== undefined ? s.h_quota : 8}" min="0" max="31">
         </div>
@@ -477,6 +497,7 @@ async function renderUserTable() {
       <td>${u.role === 'admin' ? '<span class="status-badge status-open">管理員</span>' : '員工'}</td>
       <td>
         <button class="btn btn-outline btn-sm" onclick="editUser(${u.id},'${u.employee_id}','${u.name}',${u.department_id||'null'},${u.dept_order},'${u.role}')">編輯</button>
+        <button class="btn btn-sm" style="background:#5C6BC0;color:#fff" onclick="resetPassword(${u.id},'${u.name}')">重設密碼</button>
         ${u.role !== 'admin' ? `<button class="btn btn-danger btn-sm" onclick="deleteUser(${u.id},'${u.name}')">停用</button>` : ''}
       </td>
     </tr>
@@ -527,6 +548,18 @@ async function saveUser() {
     closeModal('userModal');
     renderUserTable();
   } catch(e) { showMsg('userModalMsg', e.message); }
+}
+
+async function resetPassword(id, name) {
+  const pw = prompt(`請輸入「${name}」的新密碼（至少 4 個字元）：`);
+  if (pw === null) return; // 取消
+  if (!pw || pw.length < 4) { alert('密碼至少需要 4 個字元'); return; }
+  const confirm2 = prompt(`請再次確認新密碼：`);
+  if (pw !== confirm2) { alert('兩次輸入的密碼不一致'); return; }
+  try {
+    await apiPut(`/api/users/${id}/password`, { new_password: pw });
+    alert(`「${name}」的密碼已重設成功`);
+  } catch(e) { alert(e.message); }
 }
 
 async function deleteUser(id, name) {

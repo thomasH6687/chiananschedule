@@ -31,6 +31,27 @@
     <div id="turnInfo"></div>
   </div>
 
+  <!-- 修改密碼 -->
+  <div class="card">
+    <div class="card-title">修改密碼</div>
+    <div style="max-width:320px; display:flex; flex-direction:column; gap:10px">
+      <div class="form-group">
+        <label>目前密碼</label>
+        <input id="pw-current" type="password" class="form-control" placeholder="請輸入目前密碼">
+      </div>
+      <div class="form-group">
+        <label>新密碼</label>
+        <input id="pw-new" type="password" class="form-control" placeholder="至少 4 個字元">
+      </div>
+      <div class="form-group">
+        <label>確認新密碼</label>
+        <input id="pw-confirm" type="password" class="form-control" placeholder="再輸入一次新密碼">
+      </div>
+      <div id="pwMsg" class="alert" style="display:none"></div>
+      <button class="btn btn-primary" onclick="changePassword()">確認修改</button>
+    </div>
+  </div>
+
   <!-- 班別說明 -->
   <div class="card">
     <div class="card-title">班別時間說明</div>
@@ -167,6 +188,21 @@ async function showTurn() {
   }
   html += '</div>';
   document.getElementById('turnInfo').innerHTML = html;
+}
+
+async function changePassword() {
+  const cur  = document.getElementById('pw-current').value;
+  const nw   = document.getElementById('pw-new').value;
+  const conf = document.getElementById('pw-confirm').value;
+  if (!cur || !nw || !conf) { showMsg('pwMsg', '請填寫所有欄位'); return; }
+  if (nw !== conf) { showMsg('pwMsg', '新密碼與確認密碼不一致'); return; }
+  try {
+    await apiPut('/api/auth/password', { current_password: cur, new_password: nw });
+    showMsg('pwMsg', '密碼修改成功！', 'success', 3000);
+    document.getElementById('pw-current').value = '';
+    document.getElementById('pw-new').value = '';
+    document.getElementById('pw-confirm').value = '';
+  } catch(e) { showMsg('pwMsg', e.message); }
 }
 
 init();

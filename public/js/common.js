@@ -32,7 +32,6 @@ function getAutoShift(deptName, dow, dateStr, holidays) {
   if (deptName === '設計部') {
     if (dow === 6) return 'H';
     if (holidays.includes(dateStr)) return 'G';
-    return 'A';
   }
   return null;
 }

@@ -60,25 +60,31 @@
 
 <script src="/js/common.js"></script>
 <script>
-let currentUser = null;
-let schedData   = null;  // { period, users, schedules, holidays, submissions, settings }
-let mySchedule  = {};    // date -> shift_code
-let editingCell = null;  // { date, deptName }
-let canEdit     = false;
-let submitted   = false;
+let currentUser   = null;
+let schedData     = null;  // { period, users, schedules, holidays, submissions, settings }
+let mySchedule    = {};    // date -> shift_code
+let editingCell   = null;  // { date, deptName, userId }
+let canEdit       = false;
+let submitted     = false;
+let adminEditMode = false; // 管理員總體修改模式
 
 async function init() {
   currentUser = await requireLogin();
   if (!currentUser) return;
   renderNavbar(currentUser, `<a href="/print.html" id="navPrint" style="display:none">列印</a>`);
 
-  const period = await apiGet('/api/periods/current');
-  if (!period) {
-    showMsg('pageMsg', '目前沒有進行中的排班期間', 'info');
-    return;
-  }
+  // 管理員從 URL 帶入 period id 與 admin_edit 旗標
+  const params   = new URLSearchParams(location.search);
+  adminEditMode  = currentUser.role === 'admin' && params.get('admin_edit') === '1';
+  const periodId = params.get('period');
 
-  await loadSchedule(period.id);
+  if (periodId) {
+    await loadSchedule(Number(periodId));
+  } else {
+    const period = await apiGet('/api/periods/current');
+    if (!period) { showMsg('pageMsg', '目前沒有進行中的排班期間', 'info'); return; }
+    await loadSchedule(period.id);
+  }
 }
 
 async function loadSchedule(periodId) {
@@ -95,7 +101,9 @@ async function loadSchedule(periodId) {
 
   // 是否可以編輯
   canEdit = false;
-  if (currentUser.role === 'admin') {
+  if (adminEditMode) {
+    canEdit = true; // 管理員總體修改模式：無限制
+  } else if (currentUser.role === 'admin') {
     canEdit = period.status === 'open';
   } else if (period.status === 'open' && !submitted) {
     // 依循環順序檢查是否輪到自己
@@ -112,9 +120,16 @@ async function loadSchedule(periodId) {
   document.getElementById('periodStatus').innerHTML  = statusBadge(period.status);
   document.getElementById('btnPrint').href = `/print.html?id=${period.id}`;
 
+  // 管理員總體修改模式提示
+  if (adminEditMode) {
+    document.getElementById('turnBadge').innerHTML =
+      '<span class="status-badge" style="background:#E65100;color:#fff">🛠️ 管理員總體修改模式</span>';
+    document.getElementById('editHint').textContent = '點擊任一格可修改所有員工班表';
+  }
+
   // 輪次提示
   let turnHtml = '';
-  if (currentUser.role !== 'admin') {
+  if (!adminEditMode && currentUser.role !== 'admin') {
     if (submitted) {
       turnHtml = '<span class="status-badge status-closed">✅ 您已提交</span>';
     } else if (canEdit) {
@@ -183,7 +198,7 @@ function renderTable() {
   });
 
   let html = '<table class="sched-table"><thead><tr>';
-  html += `<th class="col-name">姓名</th><th class="col-dept">部門</th>`;
+  html += `<th class="col-empid">代號</th><th class="col-name">姓名</th><th class="col-dept">部門</th>`;
   days.forEach(({ d, dow, date }) => {
     const cls = dow===0?'col-sun': dow===6?'col-sat': holidays.includes(date)?'col-hol':'';
     html += `<th class="cell-day ${cls}">${d}<br>${DAYS_ZH[dow]}</th>`;
@@ -192,12 +207,13 @@ function renderTable() {
 
   for (const [dept, dUsers] of Object.entries(deptGroups)) {
     if (!myOnly) {
-      html += `<tr class="dept-header"><td colspan="${2+days.length}">${dept}</td></tr>`;
+      html += `<tr class="dept-header"><td colspan="${3+days.length}">${dept}</td></tr>`;
     }
     dUsers.forEach(u => {
       const isMe = u.id === currentUser.id;
       const isDone = submissions.includes(u.id);
       html += `<tr class="${isMe?'my-row':''}">`;
+      html += `<td class="col-empid">${u.employee_id}</td>`;
       html += `<td class="col-name" title="${isDone?'已提交':'排班中'}">${u.name}${isDone?' ✓':''}</td>`;
       html += `<td class="col-dept">${u.dept_name}</td>`;
 
@@ -206,39 +222,73 @@ function renderTable() {
         const stored    = schedMap[`${u.id}_${date}`];
         const shift     = stored || autoShift || '';
         const isAuto    = !stored && !!autoShift;
-        const editable  = isMe && canEdit && !autoShift && !submitted;
+        // admin 模式：只鎖週日（L），其他日期含國定假日皆可編輯
+        const editable = adminEditMode
+          ? (dow !== 0)
+          : (!autoShift && isMe && canEdit && !submitted);
 
         let cls = `cell-day shift-${shift||'empty'}`;
         if (isAuto)   cls += ' auto';
         if (editable) cls += ' editable';
 
         html += `<td class="${cls}"
-          ${editable ? `onclick="openShiftPicker('${date}','${u.dept_name}')"` : ''}
+          ${editable ? `onclick="openShiftPicker('${date}','${u.dept_name}',${u.id})"` : ''}
           title="${date}">
           ${shiftBadge(shift)}
         </td>`;
       });
       html += '</tr>';
     });
+
+    // 門市部：每日統計行
+    if (dept === '門市部' && !myOnly) {
+      const REST = ['H','G','I','S','J'];
+      // E班人數統計
+      html += `<tr class="stat-row">`;
+      html += `<td class="col-empid"></td><td class="col-name stat-label">E班人數</td><td class="col-dept"></td>`;
+      days.forEach(({ date, dow }) => {
+        const count = dUsers.filter(u => {
+          const s = schedMap[`${u.id}_${date}`] || getAutoShift(u.dept_name, dow, date, holidays) || '';
+          return s === 'E';
+        }).length;
+        html += `<td class="cell-day stat-cell stat-e">${count > 0 ? count : ''}</td>`;
+      });
+      html += '</tr>';
+      // 休假人數統計
+      html += `<tr class="stat-row">`;
+      html += `<td class="col-empid"></td><td class="col-name stat-label">休假人數</td><td class="col-dept"></td>`;
+      days.forEach(({ date, dow }) => {
+        const count = dUsers.filter(u => {
+          const s = schedMap[`${u.id}_${date}`] || getAutoShift(u.dept_name, dow, date, holidays) || '';
+          return REST.includes(s);
+        }).length;
+        html += `<td class="cell-day stat-cell stat-rest">${count > 0 ? count : ''}</td>`;
+      });
+      html += '</tr>';
+    }
   }
 
   html += '</tbody></table>';
   document.getElementById('schedWrap').innerHTML = html;
 }
 
-async function openShiftPicker(date, deptName) {
-  editingCell = { date, deptName };
+async function openShiftPicker(date, deptName, userId) {
+  const targetUserId = userId ? Number(userId) : currentUser.id;
+  editingCell = { date, deptName, userId: targetUserId };
   const dow = new Date(date).getDay();
-  document.getElementById('shiftModalTitle').textContent = `選擇班別`;
+  const targetUser = schedData.users.find(u => u.id === targetUserId);
+  const titleSuffix = adminEditMode && targetUser ? `　${targetUser.name}` : '';
+  document.getElementById('shiftModalTitle').textContent = `選擇班別${titleSuffix}`;
   document.getElementById('shiftModalDate').textContent  = `${date}（週${DAYS_ZH[dow]}）`;
   hideMsg('shiftModalMsg');
 
-  // 查詢當天休假人數
-  const mySetting = schedData.settings.find(s => s.department_id === currentUser.department_id);
-  const restInfo  = document.getElementById('restCountInfo');
+  // 查詢目標員工所屬部門設定
+  const targetDeptId = targetUser ? targetUser.department_id : currentUser.department_id;
+  const mySetting    = schedData.settings.find(s => s.department_id === targetDeptId);
+  const restInfo     = document.getElementById('restCountInfo');
 
-  if (deptName === '門市部' && mySetting && mySetting.max_rest_per_day < 99) {
-    const rc = await apiGet(`/api/schedules/${schedData.period.id}/rest-count?date=${date}&dept_id=${currentUser.department_id}`);
+  if ((deptName === '門市部' || deptName === '櫃檯部') && mySetting && mySetting.max_rest_per_day < 99) {
+    const rc = await apiGet(`/api/schedules/${schedData.period.id}/rest-count?date=${date}&dept_id=${targetDeptId}`);
     restInfo.style.display = 'block';
     const full = rc.count >= rc.max;
     restInfo.style.background = full ? '#FFEBEE' : '#E8F5E9';
@@ -249,15 +299,17 @@ async function openShiftPicker(date, deptName) {
   }
 
   // 決定可用班別
-  const isHoliday = schedData.holidays.includes(date);
+  const isHoliday  = schedData.holidays.includes(date);
   const workShifts = deptName === '設計部' ? ['A'] : ['E','C'];
   const showShifts = [...workShifts, 'H', 'I', 'S', 'J'];
-  if (isHoliday) showShifts.push('G');
+  if (isHoliday || adminEditMode) showShifts.push('G'); // 管理員模式可在任意日排 G
 
-  // H/G 配額檢查
-  const hCount = Object.values(mySchedule).filter(v => v==='H').length;
-  const gCount = Object.values(mySchedule).filter(v => v==='G').length;
-  const curShift = mySchedule[date] || '';
+  // H/G 配額查目標員工的班表
+  const targetSched = {};
+  schedData.schedules.filter(s => s.user_id === targetUserId).forEach(s => { targetSched[s.date] = s.shift_code; });
+  const hCount   = Object.values(targetSched).filter(v => v==='H').length;
+  const gCount   = Object.values(targetSched).filter(v => v==='G').length;
+  const curShift = targetSched[date] || '';
 
   const picker = document.getElementById('shiftPicker');
   picker.innerHTML = showShifts.map(code => {
@@ -284,32 +336,31 @@ async function openShiftPicker(date, deptName) {
 async function setShift(code) {
   if (!editingCell) return;
   hideMsg('shiftModalMsg');
+  const { date, userId } = editingCell;
   try {
-    await apiPut(`/api/schedules/${schedData.period.id}/entry`, {
-      date: editingCell.date, shift_code: code
-    });
-    mySchedule[editingCell.date] = code;
+    const body = { date, shift_code: code };
+    if (userId !== currentUser.id) body.user_id = userId;
+    await apiPut(`/api/schedules/${schedData.period.id}/entry`, body);
     // 更新 schedData
-    const existing = schedData.schedules.find(
-      s => s.user_id === currentUser.id && s.date === editingCell.date);
+    const existing = schedData.schedules.find(s => s.user_id === userId && s.date === date);
     if (existing) existing.shift_code = code;
-    else schedData.schedules.push({ user_id: currentUser.id, date: editingCell.date, shift_code: code });
-
+    else schedData.schedules.push({ user_id: userId, date, shift_code: code });
+    if (userId === currentUser.id) mySchedule[date] = code;
     closeModal('shiftModal');
     updateQuotaBar(schedData.settings);
     renderTable();
-  } catch(e) {
-    showMsg('shiftModalMsg', e.message);
-  }
+  } catch(e) { showMsg('shiftModalMsg', e.message); }
 }
 
 async function clearShift() {
   if (!editingCell) return;
+  const { date, userId } = editingCell;
   try {
-    await apiDelete(`/api/schedules/${schedData.period.id}/entry`, { date: editingCell.date });
-    delete mySchedule[editingCell.date];
-    schedData.schedules = schedData.schedules.filter(
-      s => !(s.user_id === currentUser.id && s.date === editingCell.date));
+    const body = { date };
+    if (userId !== currentUser.id) body.user_id = userId;
+    await apiDelete(`/api/schedules/${schedData.period.id}/entry`, body);
+    schedData.schedules = schedData.schedules.filter(s => !(s.user_id === userId && s.date === date));
+    if (userId === currentUser.id) delete mySchedule[date];
     closeModal('shiftModal');
     updateQuotaBar(schedData.settings);
     renderTable();
